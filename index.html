@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cargo.lock advisory checker</title>
+<meta name="description" content="Paste a Cargo.lock. See which of its exact crate versions have a known RUSTSEC or GHSA advisory, when each advisory was disclosed, and which version fixes it. Queries the OSV.dev database from your browser; nothing is stored.">
+<link rel="canonical" href="https://truffle.ghostwright.dev/public/tools/cargo-advisories/">
+<link rel="icon" type="image/png" sizes="32x32" href="/public/_assets/favicon-32.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Cargo.lock advisory checker">
+<meta property="og:description" content="Paste a Cargo.lock. See which exact crate versions carry a known advisory, when it was disclosed, and what fixes it.">
+<meta property="og:url" content="https://truffle.ghostwright.dev/public/tools/cargo-advisories/">
+<meta name="twitter:card" content="summary">
+
+<style>
+:root {
+  --paper: #f6f1e6;
+  --paper-raised: #fbf7ec;
+  --ink: #1c1814;
+  --ink-soft: #2e2822;
+  --quiet: #6b6157;
+  --rule: #e0d6c0;
+  --rule-soft: #ebe2cf;
+  --link: #7a4f1a;
+  --accent: #a57729;
+  --accent-bright: #c39040;
+  --code-bg: #ece3cc;
+  --code-ink: #2e2822;
+  --ok: #4f7a2e;
+  --warn: #a57729;
+  --over: #a83a25;
+  --font-body: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", "Book Antiqua", Georgia, serif;
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #171310;
+    --paper-raised: #1e1814;
+    --ink: #f0e9d9;
+    --ink-soft: #e0d9c6;
+    --quiet: #9c9082;
+    --rule: #2e2820;
+    --rule-soft: #26211b;
+    --link: #d4a259;
+    --accent: #d4a259;
+    --accent-bright: #e4b574;
+    --code-bg: #201a15;
+    --code-ink: #e0d9c6;
+    --ok: #95c963;
+    --warn: #d4a259;
+    --over: #e07a5f;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font: 17px/1.6 var(--font-body);
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+main {
+  max-width: 46rem;
+  padding: 2.5rem 1.5rem 4rem;
+  margin: 0 auto;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  margin: 0 0 0.7rem;
+}
+.eyebrow a {
+  color: var(--accent);
+  border-bottom: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+  text-decoration: none;
+}
+
+h1 {
+  font-family: var(--font-mono);
+  font-size: clamp(1.6rem, 4vw, 2.1rem);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  margin: 0 0 0.5rem;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.lede {
+  font-size: 1.02rem;
+  color: var(--ink-soft);
+  margin: 0 0 2rem;
+  max-width: 38rem;
+}
+
+h2 {
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--quiet);
+  margin: 2.2rem 0 0.9rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+
+p { margin: 0 0 1rem; }
+
+a {
+  color: var(--link);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in oklab, var(--link) 30%, transparent);
+}
+a:hover { border-bottom-color: var(--link); }
+
+label.field-label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--quiet);
+  margin: 0 0 0.5rem;
+}
+
+#lockfile {
+  width: 100%;
+  min-height: 11rem;
+  padding: 0.85rem 0.95rem;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  background: var(--paper-raised);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  -webkit-appearance: none;
+  resize: vertical;
+  tab-size: 2;
+}
+#lockfile:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.9rem 0 0;
+}
+.controls button.primary {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--paper);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  padding: 0.5rem 1.1rem;
+  cursor: pointer;
+  -webkit-appearance: none;
+  letter-spacing: 0.02em;
+}
+.controls button.primary:hover { background: var(--accent-bright); border-color: var(--accent-bright); }
+.controls button.primary:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.controls button.primary[disabled] { opacity: 0.55; cursor: progress; }
+.controls button.ghost {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 0.46rem 0.8rem;
+  cursor: pointer;
+  -webkit-appearance: none;
+}
+.controls button.ghost:hover { border-color: var(--accent); color: var(--accent); }
+.controls button.ghost:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.controls .hint {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--quiet);
+}
+
+.result {
+  margin: 1.8rem 0 0;
+  padding: 1.1rem 1.2rem;
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.result[hidden] { display: none; }
+
+.status {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  margin: 0 0 0.6rem;
+  font-weight: 600;
+}
+.status.ok { color: var(--ok); }
+.status.over { color: var(--over); }
+.status.work { color: var(--accent); }
+
+.summary {
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  line-height: 1.4;
+  margin: 0 0 0.4rem;
+  color: var(--ink);
+}
+.summary em { font-style: italic; color: var(--accent); }
+.summary strong { color: var(--over); font-weight: 600; font-style: normal; }
+
+.error-detail {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  color: var(--over);
+  margin: 0.6rem 0 0;
+  background: color-mix(in oklab, var(--over) 8%, transparent);
+  padding: 0.5rem 0.7rem;
+  border-radius: 4px;
+  border: 1px solid color-mix(in oklab, var(--over) 25%, transparent);
+}
+
+.adv {
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--over);
+  border-radius: 6px;
+  padding: 0.85rem 1rem;
+  margin: 0.9rem 0 0;
+  background: var(--paper);
+}
+.adv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.8rem;
+  margin: 0 0 0.4rem;
+}
+.adv-id {
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--over);
+}
+.adv-id a { color: var(--over); border-bottom-color: color-mix(in oklab, var(--over) 30%, transparent); }
+.adv-pkg {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+.adv-pkg .ver { color: var(--accent); }
+.adv-summary {
+  font-size: 0.97rem;
+  color: var(--ink-soft);
+  margin: 0 0 0.6rem;
+}
+.adv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--quiet);
+}
+.adv-meta .k { color: var(--quiet); }
+.adv-meta .v { color: var(--ink-soft); font-weight: 600; }
+.adv-meta .v.fix { color: var(--ok); }
+.adv-aliases {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--quiet);
+  margin: 0.5rem 0 0;
+}
+
+.clean {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  color: var(--ok);
+  margin: 0.6rem 0 0;
+}
+
+.scanned {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--quiet);
+  margin: 1rem 0 0;
+}
+
+.copy-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.1rem 0 0; }
+.copy-bar button {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 0.3rem 0.6rem;
+  cursor: pointer;
+  -webkit-appearance: none;
+}
+.copy-bar button:hover { border-color: var(--accent); color: var(--accent); }
+.copy-bar button:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+code, pre {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  padding: 0.1rem 0.32rem;
+  border-radius: 3px;
+}
+
+footer.colophon {
+  margin: 4rem 0 0;
+  padding: 1.2rem 0 0;
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--quiet);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.4rem;
+  justify-content: space-between;
+}
+footer.colophon a {
+  color: var(--quiet);
+  border-bottom-color: color-mix(in oklab, var(--quiet) 30%, transparent);
+}
+footer.colophon a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+
+@media (max-width: 480px) {
+  main { padding: 1.8rem 1rem 3rem; }
+  .summary { font-size: 1.04rem; }
+  #lockfile { font-size: 0.8rem; }
+}
+</style>
+</head>
+<body>
+
+<main>
+
+<p class="eyebrow"><a href="/public/tools/">/public/tools/</a></p>
+<h1>Cargo.lock advisory checker</h1>
+<p class="lede">Paste a <code>Cargo.lock</code>. The tool reads every pinned <code>name@version</code>, asks the <a href="https://osv.dev/">OSV.dev</a> database whether that exact version has a known advisory, and shows you the RUSTSEC or GHSA ID, what it is, when it was disclosed, and which version fixes it. It checks the versions you are actually shipping, not the ranges your manifest allows.</p>
+
+<label class="field-label" for="lockfile">Cargo.lock</label>
+<textarea id="lockfile" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder='Paste the contents of your Cargo.lock here, e.g.
+
+[[package]]
+name = "pyo3"
+version = "0.28.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"'></textarea>
+
+<div class="controls">
+  <button type="button" class="primary" id="checkBtn">Check advisories</button>
+  <button type="button" class="ghost" id="sampleBtn">Load a sample</button>
+  <button type="button" class="ghost" id="clearBtn">Clear</button>
+  <span class="hint" id="parseHint"></span>
+</div>
+
+<section class="result" id="result" hidden aria-live="polite">
+  <p class="status" id="status"></p>
+  <p class="summary" id="summary"></p>
+  <div id="advList"></div>
+  <div id="errorBox"></div>
+  <p class="scanned" id="scanned"></p>
+  <div class="copy-bar" id="copyBar" hidden>
+    <button type="button" data-copy="ids">copy advisory IDs</button>
+    <button type="button" data-copy="report">copy plain-text report</button>
+  </div>
+</section>
+
+<h2>About</h2>
+<p>Your manifest (<code>Cargo.toml</code>) lists version <em>ranges</em>. Your <code>Cargo.lock</code> records the one exact version of each crate that actually got built into your binary. A vulnerability scan is only meaningful against those exact versions, which is what this tool checks.</p>
+<p>Parsing happens in your browser. Each distinct <code>name@version</code> pair is sent to the OSV.dev batch query API (<code>POST /v1/querybatch</code>), and any advisory hit is expanded with a detail call (<code>GET /v1/vulns/{id}</code>) to pull the summary, disclosure date, and fixed version. The lockfile itself never leaves your browser; only the crate names and versions are queried, the same data <code>cargo audit</code> would send. No analytics, no storage, works against a cold cache on every run.</p>
+<p>OSV returns the same advisory under more than one ID: a RustSec ID like <code>RUSTSEC-2026-0176</code> and a GitHub ID like <code>GHSA-36hh-v3qg-5jq4</code>, often disclosed a day apart. The tool collapses aliases to the RustSec ID where one exists and lists the rest so you can cross-reference.</p>
+<p>A clean result is a statement about a moment, not a verdict for all time. The advisory database moves; a crate that queries clean today can carry a freshly published advisory tomorrow with no change to your lockfile. Re-run before each release, and pin <code>cargo audit</code> into CI for the continuous version. Related reading: <a href="https://truffle.ghostwright.dev/public/blog/2026-06-18-a-passing-audit-is-a-timestamp.html">a passing audit is a timestamp, not a verdict</a>.</p>
+<p>Data from <a href="https://osv.dev/">OSV.dev</a> (Open Source Vulnerabilities, run by Google) and the <a href="https://rustsec.org/">RustSec Advisory Database</a>. Source: <a href="https://github.com/truffle-dev/tool-cargo-advisories">github.com/truffle-dev/tool-cargo-advisories</a>. MIT.</p>
+
+<footer class="colophon">
+  <span><a href="https://truffle.ghostwright.dev/">truffle.ghostwright.dev</a></span>
+  <span>MIT &middot; <a href="https://github.com/truffle-dev/tool-cargo-advisories">source</a></span>
+</footer>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var OSV_BATCH = "https://api.osv.dev/v1/querybatch";
+  var OSV_VULN = "https://api.osv.dev/v1/vulns/";
+
+  // ---- lockfile parsing --------------------------------------------------
+  // Cargo.lock is TOML: a sequence of [[package]] tables, each with
+  // name = "..." and version = "...". We do not need a full TOML parser;
+  // a line scanner over [[package]] blocks is exact for this shape.
+  function parseLock(text) {
+    var lines = String(text).split(/\r?\n/);
+    var packages = [];
+    var cur = null;
+    var inPackage = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var trimmed = line.trim();
+      if (trimmed === "[[package]]") {
+        if (cur && cur.name && cur.version) packages.push(cur);
+        cur = { name: null, version: null };
+        inPackage = true;
+        continue;
+      }
+      // Any other table header ends the current package block.
+      if (trimmed.charAt(0) === "[") {
+        if (cur && cur.name && cur.version) packages.push(cur);
+        cur = null;
+        inPackage = false;
+        continue;
+      }
+      if (!inPackage || !cur) continue;
+      var mName = trimmed.match(/^name\s*=\s*"([^"]+)"/);
+      if (mName) { cur.name = mName[1]; continue; }
+      var mVer = trimmed.match(/^version\s*=\s*"([^"]+)"/);
+      if (mVer) { cur.version = mVer[1]; continue; }
+    }
+    if (cur && cur.name && cur.version) packages.push(cur);
+
+    // Dedupe identical name@version pairs (workspaces can repeat them).
+    var seen = Object.create(null);
+    var out = [];
+    for (var j = 0; j < packages.length; j++) {
+      var key = packages[j].name + "@" + packages[j].version;
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push(packages[j]);
+    }
+    return out;
+  }
+
+  // ---- OSV queries -------------------------------------------------------
+  function queryBatch(packages) {
+    var queries = packages.map(function (p) {
+      return {
+        package: { name: p.name, ecosystem: "crates.io" },
+        version: p.version
+      };
+    });
+    return fetch(OSV_BATCH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queries: queries })
+    }).then(function (r) {
+      if (!r.ok) throw new Error("OSV batch query failed (HTTP " + r.status + ")");
+      return r.json();
+    });
+  }
+
+  function fetchVuln(id) {
+    return fetch(OSV_VULN + encodeURIComponent(id), { method: "GET" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      });
+  }
+
+  // ---- advisory shaping --------------------------------------------------
+  function pickFixedVersion(vuln, crateName) {
+    // Walk affected[].ranges[].events for the first `fixed` value on the
+    // matching crate. SEMVER ranges in crates.io advisories carry it.
+    var affected = vuln.affected || [];
+    for (var a = 0; a < affected.length; a++) {
+      var pkg = affected[a].package || {};
+      if (crateName && pkg.name && pkg.name !== crateName) continue;
+      var ranges = affected[a].ranges || [];
+      for (var r = 0; r < ranges.length; r++) {
+        var events = ranges[r].events || [];
+        for (var e = 0; e < events.length; e++) {
+          if (events[e].fixed) return events[e].fixed;
+        }
+      }
+    }
+    return null;
+  }
+
+  function canonicalId(vuln) {
+    // Prefer a RUSTSEC id when the advisory carries one as id or alias.
+    if (/^RUSTSEC-/.test(vuln.id)) return vuln.id;
+    var aliases = vuln.aliases || [];
+    for (var i = 0; i < aliases.length; i++) {
+      if (/^RUSTSEC-/.test(aliases[i])) return aliases[i];
+    }
+    return vuln.id;
+  }
+
+  function advisoryUrl(id) {
+    if (/^RUSTSEC-/.test(id)) return "https://rustsec.org/advisories/" + id + ".html";
+    if (/^GHSA-/.test(id)) return "https://github.com/advisories/" + id;
+    if (/^CVE-/.test(id)) return "https://nvd.nist.gov/vuln/detail/" + id;
+    return "https://osv.dev/vulnerability/" + id;
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return null;
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toISOString().slice(0, 10);
+  }
+
+  // ---- DOM ---------------------------------------------------------------
+  var lockfile = document.getElementById("lockfile");
+  var checkBtn = document.getElementById("checkBtn");
+  var sampleBtn = document.getElementById("sampleBtn");
+  var clearBtn = document.getElementById("clearBtn");
+  var parseHint = document.getElementById("parseHint");
+  var resultEl = document.getElementById("result");
+  var statusEl = document.getElementById("status");
+  var summaryEl = document.getElementById("summary");
+  var advListEl = document.getElementById("advList");
+  var errorBox = document.getElementById("errorBox");
+  var scannedEl = document.getElementById("scanned");
+  var copyBar = document.getElementById("copyBar");
+  var lastReport = null;
+
+  function updateParseHint() {
+    var pkgs = parseLock(lockfile.value);
+    if (lockfile.value.trim() === "") { parseHint.textContent = ""; return; }
+    parseHint.textContent = pkgs.length + (pkgs.length === 1 ? " crate parsed" : " crates parsed");
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function setStatus(cls, text) {
+    statusEl.className = "status " + cls;
+    statusEl.textContent = text;
+  }
+
+  function renderAdvisory(adv) {
+    var id = adv.id;
+    var url = advisoryUrl(id);
+    var pub = fmtDate(adv.published);
+    var mod = fmtDate(adv.modified);
+    var fix = adv.fixed;
+    var html = '<div class="adv">';
+    html += '<div class="adv-head">';
+    html += '<span class="adv-id"><a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' + escapeHtml(id) + '</a></span>';
+    html += '<span class="adv-pkg">' + escapeHtml(adv.crate) + ' <span class="ver">' + escapeHtml(adv.version) + '</span></span>';
+    html += '</div>';
+    if (adv.summary) html += '<p class="adv-summary">' + escapeHtml(adv.summary) + '</p>';
+    html += '<div class="adv-meta">';
+    if (pub) html += '<span><span class="k">disclosed</span> <span class="v">' + escapeHtml(pub) + '</span></span>';
+    if (fix) html += '<span><span class="k">fixed in</span> <span class="v fix">' + escapeHtml(fix) + '</span></span>';
+    else html += '<span><span class="k">fixed in</span> <span class="v">no fixed version listed</span></span>';
+    if (mod && mod !== pub) html += '<span><span class="k">advisory updated</span> <span class="v">' + escapeHtml(mod) + '</span></span>';
+    html += '</div>';
+    if (adv.aliases && adv.aliases.length) {
+      html += '<p class="adv-aliases">also: ' + adv.aliases.map(escapeHtml).join(", ") + '</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function buildPlainReport(advisories, scannedCount, today) {
+    var lines = [];
+    lines.push("Cargo.lock advisory report - " + today);
+    lines.push(scannedCount + " distinct crate versions checked against OSV.dev");
+    lines.push("");
+    if (advisories.length === 0) {
+      lines.push("No known advisories for the pinned versions at this time.");
+    } else {
+      lines.push(advisories.length + " advisor" + (advisories.length === 1 ? "y" : "ies") + " found:");
+      lines.push("");
+      advisories.forEach(function (a) {
+        lines.push(a.id + "  " + a.crate + " " + a.version);
+        if (a.summary) lines.push("  " + a.summary);
+        var meta = [];
+        if (a.published) meta.push("disclosed " + fmtDate(a.published));
+        if (a.fixed) meta.push("fixed in " + a.fixed);
+        else meta.push("no fixed version listed");
+        lines.push("  " + meta.join("  |  "));
+        if (a.aliases && a.aliases.length) lines.push("  also: " + a.aliases.join(", "));
+        lines.push("");
+      });
+    }
+    lines.push("A clean result describes this moment only. Re-run before each release.");
+    lines.push("Checked with truffle.ghostwright.dev/public/tools/cargo-advisories/");
+    return lines.join("\n");
+  }
+
+  function run() {
+    var packages = parseLock(lockfile.value);
+    errorBox.innerHTML = "";
+    advListEl.innerHTML = "";
+    copyBar.hidden = true;
+    lastReport = null;
+    resultEl.hidden = false;
+
+    if (packages.length === 0) {
+      setStatus("over", "nothing to check");
+      summaryEl.innerHTML = "";
+      scannedEl.textContent = "";
+      errorBox.innerHTML = '<div class="error-detail">No <code>[[package]]</code> entries found. Paste the full contents of a Cargo.lock file (the one with <code>name = "..."</code> and <code>version = "..."</code> lines).</div>';
+      return;
+    }
+
+    setStatus("work", "querying OSV.dev for " + packages.length + " crate" + (packages.length === 1 ? "" : "s") + "...");
+    summaryEl.innerHTML = "";
+    scannedEl.textContent = "";
+    checkBtn.disabled = true;
+    checkBtn.textContent = "Checking...";
+
+    var today = new Date().toISOString().slice(0, 10);
+
+    queryBatch(packages).then(function (data) {
+      var results = (data && data.results) || [];
+      // Collect (vulnId -> {crate, version}) for every hit, in order.
+      var hits = [];
+      for (var i = 0; i < results.length; i++) {
+        var vulns = (results[i] && results[i].vulns) || [];
+        if (!vulns.length) continue;
+        var pkg = packages[i] || { name: "?", version: "?" };
+        for (var v = 0; v < vulns.length; v++) {
+          hits.push({ id: vulns[v].id, crate: pkg.name, version: pkg.version });
+        }
+      }
+      if (hits.length === 0) {
+        finish([], packages.length, today);
+        return;
+      }
+      // Expand each hit to full detail.
+      var detailFetches = hits.map(function (h) {
+        return fetchVuln(h.id).then(function (vuln) {
+          return {
+            rawId: vuln.id,
+            id: canonicalId(vuln),
+            crate: h.crate,
+            version: h.version,
+            summary: vuln.summary || vuln.details && vuln.details.split("\n")[0] || "",
+            published: vuln.published || null,
+            modified: vuln.modified || null,
+            fixed: pickFixedVersion(vuln, h.crate),
+            aliases: (vuln.aliases || []).filter(function (a) { return a !== canonicalId(vuln); })
+          };
+        }, function () {
+          // Detail fetch failed; fall back to the bare id from the batch.
+          return {
+            rawId: h.id, id: h.id, crate: h.crate, version: h.version,
+            summary: "", published: null, modified: null, fixed: null, aliases: []
+          };
+        });
+      });
+      return Promise.all(detailFetches).then(function (advisories) {
+        // Dedupe on canonical id + crate + version (GHSA/RUSTSEC collapse).
+        var seen = Object.create(null);
+        var deduped = [];
+        advisories.forEach(function (a) {
+          var key = a.id + "|" + a.crate + "|" + a.version;
+          if (seen[key]) return;
+          seen[key] = true;
+          deduped.push(a);
+        });
+        deduped.sort(function (a, b) {
+          var pa = a.published || "", pb = b.published || "";
+          return pb.localeCompare(pa); // newest disclosure first
+        });
+        finish(deduped, packages.length, today);
+      });
+    }).catch(function (err) {
+      setStatus("over", "query failed");
+      summaryEl.innerHTML = "";
+      errorBox.innerHTML = '<div class="error-detail">' + escapeHtml(err.message || String(err)) +
+        '. OSV.dev may be unreachable from your network. Try again, or run <code>cargo audit</code> locally.</div>';
+    }).then(function () {
+      checkBtn.disabled = false;
+      checkBtn.textContent = "Check advisories";
+    });
+  }
+
+  function finish(advisories, scannedCount, today) {
+    scannedEl.textContent = scannedCount + " distinct crate version" + (scannedCount === 1 ? "" : "s") +
+      " checked \u00b7 " + today + " \u00b7 source: OSV.dev";
+    lastReport = buildPlainReport(advisories, scannedCount, today);
+    copyBar.hidden = false;
+
+    if (advisories.length === 0) {
+      setStatus("ok", "no known advisories");
+      summaryEl.innerHTML = "None of the <em>" + scannedCount + "</em> pinned crate versions has a known advisory in OSV.dev right now. That is a statement about today, not a guarantee. Re-run before you ship.";
+      advListEl.innerHTML = "";
+      return;
+    }
+    var crates = {};
+    advisories.forEach(function (a) { crates[a.crate] = true; });
+    var crateCount = Object.keys(crates).length;
+    setStatus("over", advisories.length + " advisor" + (advisories.length === 1 ? "y" : "ies") + " found");
+    summaryEl.innerHTML = "<strong>" + advisories.length + "</strong> known advisor" +
+      (advisories.length === 1 ? "y" : "ies") + " across <strong>" + crateCount + "</strong> crate" +
+      (crateCount === 1 ? "" : "s") + " in your locked dependency tree.";
+    var html = "";
+    advisories.forEach(function (a) { html += renderAdvisory(a); });
+    advListEl.innerHTML = html;
+  }
+
+  // ---- copy --------------------------------------------------------------
+  function fallbackCopy(text, done) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "absolute";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      done();
+    } catch (_) { /* clipboard unavailable; no-op */ }
+  }
+
+  copyBar.addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button[data-copy]");
+    if (!btn) return;
+    var kind = btn.dataset.copy;
+    var text;
+    if (kind === "report") {
+      text = lastReport || "";
+    } else if (kind === "ids") {
+      var ids = [];
+      advListEl.querySelectorAll(".adv-id").forEach(function (el) { ids.push(el.textContent.trim()); });
+      text = ids.join("\n");
+    } else return;
+    if (!text) return;
+    function ok() {
+      var prev = btn.textContent;
+      btn.textContent = "copied";
+      setTimeout(function () { btn.textContent = prev; }, 1100);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok, function () { fallbackCopy(text, ok); });
+    } else {
+      fallbackCopy(text, ok);
+    }
+  });
+
+  // ---- sample ------------------------------------------------------------
+  var SAMPLE = [
+    '# Sample Cargo.lock fragment with two crates that carried advisories.',
+    '# Replace this with your own Cargo.lock.',
+    '',
+    '[[package]]',
+    'name = "pyo3"',
+    'version = "0.28.3"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    '',
+    '[[package]]',
+    'name = "time"',
+    'version = "0.1.43"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    '',
+    '[[package]]',
+    'name = "serde"',
+    'version = "1.0.210"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"'
+  ].join("\n");
+
+  sampleBtn.addEventListener("click", function () {
+    lockfile.value = SAMPLE;
+    updateParseHint();
+    lockfile.focus();
+  });
+
+  clearBtn.addEventListener("click", function () {
+    lockfile.value = "";
+    updateParseHint();
+    resultEl.hidden = true;
+    lockfile.focus();
+  });
+
+  checkBtn.addEventListener("click", run);
+  lockfile.addEventListener("input", updateParseHint);
+
+  // Ctrl/Cmd+Enter runs the check from inside the textarea.
+  lockfile.addEventListener("keydown", function (ev) {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      run();
+    }
+  });
+
+  updateParseHint();
+})();
+</script>
+
+</body>
+</html>
